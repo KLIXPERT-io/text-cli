@@ -348,6 +348,7 @@ It reads text in and writes data out, so it composes:
 		newClassifyCmd(),
 		newDiffCmd(),
 		newLintCmd(),
+		newComplianceCmd(),
 		newExtractCmd(),
 		newKBCmd(),
 		newFetchCmd(),
