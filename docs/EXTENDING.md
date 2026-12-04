@@ -2,7 +2,7 @@
 
 This CLI is built to grow. The design rule is **register, don't wire**: a new capability declares itself at init time and every consumer — the commands, `text metrics list`, `text lint rules`, the docs, `--metrics all` — picks it up from the same registry. There is no switch statement to update and no place where a list of features is repeated.
 
-There are **eight** registries:
+There are **nine** registries:
 
 | registry | package | adds | discovery command |
 |---|---|---|---|
@@ -14,8 +14,9 @@ There are **eight** registries:
 | research sources | [`internal/research`](../internal/research/research.go) | a literature index | `--source` hint on error |
 | data sources | [`internal/data`](../internal/data/data.go) | a structured-data catalogue | `--source` hint on error |
 | document decoders | [`internal/doc`](../internal/doc/doc.go) | a file format `--file` can read | `--from` hint on error |
+| compliance policies | [`internal/compliance`](../internal/compliance/compliance.go) | a law to check copy against | `text compliance policies` |
 
-Nine recipes follow — the eight registries, then a whole new command. All of them quote the actual signatures in this repo.
+Ten recipes follow — the nine registries, then a whole new command. All of them quote the actual signatures in this repo.
 
 ---
 
@@ -906,7 +907,58 @@ The zip half is shared: `isZip`, `openZip`, `zipEntry`, `zipHas`, `zipNames`, `n
 
 ---
 
-## 9. Add a whole new command
+## 9. Add a compliance policy
+
+**Cost: one new file. No command wiring.**
+
+A policy is a law to check advertising copy against, and it is data, not code: the registry in [`internal/compliance/compliance.go`](../internal/compliance/compliance.go) takes a value of this type, and the engine runs it.
+
+```go
+type Policy struct {
+	Name        string   // what --policy selects
+	Title       string
+	Description string
+	Languages   []string // what the patterns and messages are written for
+	// Context completes "The input is …" for every model question.
+	Context string
+	Checks  []Check
+}
+
+type Check struct {
+	ID         string // "hwg-3-2a": derived from the provision
+	Law        string // "§ 3 Satz 2 Nr. 2 Buchst. a HWG"
+	Title      string
+	Scope      Scope  // ScopeSentence or ScopeDocument
+	Question   string // English; "yes" must mean "this is a risk"
+	Message    string // the policy's language
+	Suggestion string
+	Patterns   []Pattern // {Expr, Risk}; optional
+}
+
+func Register(p Policy) // in init(); panics on anything malformed
+```
+
+[`hwg.go`](../internal/compliance/hwg.go) is the worked example: § 3 and § 11 of the Heilmittelwerbegesetz in fifteen checks.
+
+Two layers run every policy, and a new one gets both for free:
+
+- **Patterns** (`scan.go`) — free, offline, what `--offline` runs. Each `Expr` is compiled case-insensitively and **leftmost-longest**, and the scanner enforces word boundaries itself: Go's `\b` is ASCII-only, so `\bÄrzte` would never match after a space, and with leftmost-first matching `unbedenklich(?:e|en)` stops at "unbedenkliche" inside "unbedenklichen" and the boundary check then discards it. Write whole words with their inflection (`` `unbedenklich` + adj ``); a match preceded by "nicht", "kein" or "nie" is dropped as negated.
+- **The model** (`assess.go`) — every sentence-scope `Question` is asked once per sentence, with the neighbouring sentences as context; every document-scope one once for the whole text. Answers merge with the pattern hits: agreement makes a finding `both` at the higher risk, a "no" drops a pattern hit to `low`, and a "yes" no pattern caught becomes a finding spanning its sentence.
+
+### House rules for a policy
+
+- **A finding is a risk, never a verdict.** Messages explain why a passage is suspicious and name the provision; they never say the text is unlawful. Whether it is usually depends on evidence the CLI cannot see.
+- **Ask one thing per question.** A decision model answers each question independently and is best at one well-scoped yes/no. Two provisions that ask the same question of the same text share one check (`hwg-3-2c` covers § 3 Nr. 2 c and § 11 Nr. 9) — asking twice buys a second bill, not a second opinion.
+- **Phrase the question so that yes means risk**, and give examples in the policy's language inside it: the model reads German copy, and "'ohne Nebenwirkungen'" anchors it better than a paraphrase.
+- **Page-level checks are document scope.** Whether advertising is disguised as information, or aimed at children, is a property of the page, not of a sentence in it.
+- **A pattern's risk is a guess at its base rate**, not a judgement on the sentence: `high` only where the wording alone is the problem ("ohne Nebenwirkungen"), `low` where it is often harmless ("Experte").
+- **Never trust a model for a span.** Offsets come from the tokenizer and the pattern matcher. The engine already guarantees this; a policy cannot break it, and a change to the engine must not either.
+- **Editing a question invalidates its cached answers automatically** — the cache key includes a fingerprint of the questions. There is no version number to bump.
+- **Pin the wording to the source.** Cite the provision the way the statute numbers it, and keep a comment at the top of the file saying which provisions are deliberately not covered and why.
+
+---
+
+## 10. Add a whole new command
 
 **Cost: one new file plus one line.**
 
@@ -1037,6 +1089,7 @@ Then add `newWordsCmd(),` to the `AddCommand` list. That is the entire wiring.
 | a structured-data catalogue | one file in `internal/data/` | none — `data.Register` in `init()` |
 | an optional research capability | `internal/research/research.go` | a new interface plus a `RequireX` — never a method on `Source` |
 | a file format `--file` can read | one file in `internal/doc/` | none — `doc.Register` in `init()` |
+| a law to check copy against | one file in `internal/compliance/` | none — `compliance.Register` in `init()` |
 | a command | one file in `internal/cmd/` | one line in `Execute` |
 | a config key | `internal/config/config.go` | add to the struct, `Get`, `Set`, and `Keys()` |
 | an output format | `internal/output/output.go` | add to `Format`, `Valid`, and the switch in `emitResult` |

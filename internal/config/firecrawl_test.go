@@ -34,6 +34,10 @@ func TestSetAndGetRoundTripTheNewKeys(t *testing.T) {
 		{name: "the research backend", key: "research.source", value: "firecrawl", want: "firecrawl"},
 		{name: "the fetch TTL", key: "cache.ttl_fetch", value: "6h", want: "6h"},
 		{name: "the research TTL", key: "cache.ttl_research", value: "48h", want: "48h"},
+		{name: "the gateway key, trimmed", key: "ai_gateway.api_key", value: "  vck_abc  ", want: "vck_abc"},
+		{name: "a proxy in front of the gateway", key: "ai_gateway.base_url", value: "https://proxy.example/gw", want: "https://proxy.example/gw"},
+		{name: "a pinned decision model", key: "compliance.model", value: "typesafe-ai/jev-1.14.0", want: "typesafe-ai/jev-1.14.0"},
+		{name: "the compliance TTL", key: "cache.ttl_compliance", value: "168h", want: "168h"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,7 +60,7 @@ func TestSetAndGetRoundTripTheNewKeys(t *testing.T) {
 }
 
 func TestSetRejectsAnInvalidTTL(t *testing.T) {
-	for _, key := range []string{"cache.ttl_fetch", "cache.ttl_research"} {
+	for _, key := range []string{"cache.ttl_fetch", "cache.ttl_research", "cache.ttl_compliance"} {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			if err := Default().Set(key, "soon"); err == nil {
@@ -83,6 +87,12 @@ func TestNewTTLDefaults(t *testing.T) {
 			name:  "research",
 			get:   func(c *Config) float64 { return c.ResearchTTL().Hours() },
 			set:   func(c *Config, v string) { c.Cache.TTLResearch = v },
+			hours: 24,
+		},
+		{
+			name:  "compliance",
+			get:   func(c *Config) float64 { return c.ComplianceTTL().Hours() },
+			set:   func(c *Config, v string) { c.Cache.TTLCompliance = v },
 			hours: 24,
 		},
 	}
@@ -116,6 +126,14 @@ func TestDefaultDoesNotPinABackend(t *testing.T) {
 	if c.Firecrawl.APIKey != "" {
 		t.Errorf("Firecrawl.APIKey = %q, want no baked-in credential", c.Firecrawl.APIKey)
 	}
+	if c.AIGateway.APIKey != "" {
+		t.Errorf("AIGateway.APIKey = %q, want no baked-in credential", c.AIGateway.APIKey)
+	}
+	// Empty, so the compliance package's default model applies and a later
+	// default reaches users who never pinned one.
+	if c.Compliance.Model != "" {
+		t.Errorf("Compliance.Model = %q, want it unset so the package default applies", c.Compliance.Model)
+	}
 }
 
 func TestSecretMarksTheCredential(t *testing.T) {
@@ -126,6 +144,9 @@ func TestSecretMarksTheCredential(t *testing.T) {
 	}{
 		{name: "the API key is a secret", key: "firecrawl.api_key", want: true},
 		{name: "the endpoint is not", key: "firecrawl.base_url", want: false},
+		{name: "the gateway key is a secret", key: "ai_gateway.api_key", want: true},
+		{name: "the gateway endpoint is not", key: "ai_gateway.base_url", want: false},
+		{name: "the model id is not", key: "compliance.model", want: false},
 		{name: "a service account path is a path, not a credential", key: "entities.service_account_path", want: false},
 		{name: "an ordinary key is not", key: "defaults.lang", want: false},
 	}

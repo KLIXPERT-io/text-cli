@@ -16,7 +16,8 @@ A fast, LLM-friendly Go CLI for text analysis. It reads prose from stdin, a file
 - **`text docs` works with Google Docs.** Read a document as prose, read the comments on it, reply and resolve, replace a passage, insert a paragraph. A Google Docs URL routes there automatically, so `text lint --url <doc-url>` reports what to fix in a document — and `text docs replace` applies it. Access is granted by sharing the document with the CLI's service account, like a colleague.
 - **`text research`** searches scientific literature (arXiv, PubMed, DOI) and returns abstracts — which are prose, so the rest of the CLI composes straight onto them.
 - **`text data`** reaches records a page only paraphrases — a company's profile and filings, a person's roles, an economic series, a website's traffic — through Firecrawl's Alexandria catalogue. Finding a tool is free; a run is priced before it is paid for, refused above a credit ceiling, and cached.
-- Eight registries — metrics, entity providers, lint rules, knowledge sources, fetchers, research sources, data sources, document decoders — so a new measurement, rule, backend, or file format is one file that wires itself.
+- **`text compliance` flags advertising copy that probably breaks a law** — today the Heilmittelwerbegesetz (§§ 3, 11 HWG) for doctors', clinics' and health products' pages: success guarantees, "ohne Nebenwirkungen", unproven healing claims, "Spezialist", testimonials, before/after. A free offline pattern layer, plus a decision model (TypeSafe's Jev, through the Vercel AI Gateway) asked about every sentence — with exact byte offsets, the provision, and what to change.
+- Nine registries — metrics, entity providers, lint rules, knowledge sources, fetchers, research sources, data sources, document decoders, compliance policies — so a new measurement, rule, backend, file format, or law is one file that wires itself.
 - Local disk cache with TTLs, so re-running a paid analysis over unchanged text costs nothing.
 - Single static binary, no runtime, no daemon.
 
@@ -130,6 +131,17 @@ Self-hosting Firecrawl? Point the CLI at it with `text config set firecrawl.base
 
 `text data` uses the same account **and does require the key**: finding a tool is free, but every `run` spends the account's credits.
 
+### Vercel AI Gateway credentials (only for `text compliance`)
+
+`text compliance` asks a decision model through the [Vercel AI Gateway](https://vercel.com/docs/ai-gateway) — by default TypeSafe's Jev (`typesafe-ai/jev`), which answers yes/no questions with a probability instead of generating text. Create a key in the Vercel dashboard under AI Gateway → API Keys, then set it either way — environment first, config second, exactly like the Firecrawl key:
+
+```bash
+export AI_GATEWAY_API_KEY=vck_...
+text config set ai_gateway.api_key vck_...
+```
+
+No key is needed for `text compliance --offline`, which runs only the free pattern layer. Pin a model version for stable results with `text config set compliance.model typesafe-ai/jev-1.14.0`; any decision model the gateway serves works in its place.
+
 Check the [language support table](https://cloud.google.com/natural-language/docs/languages) before trusting output in a long-tail language. The v1 API rejects a language it does not support with an error rather than answering best-effort, so for the Google backend `language_supported` in the response is always `true`; the field stays in the contract for providers that report it.
 
 ## Usage
@@ -138,6 +150,7 @@ Check the [language support table](https://cloud.google.com/natural-language/doc
 |---|---|
 | `readability` (`read`, `rd`, `flesch`, `amstad`) | reading-ease and grade-level scores, plus token statistics |
 | `lint` (`lint rules`) | sentence- and phrase-level findings with byte offsets — the work list |
+| `compliance` (`compliance policies`) | passages that probably break advertising law (HWG §§ 3, 11), with the provision and the fix |
 | `diff <before> <after>` | per-metric delta between two drafts, with an `improved` flag |
 | `metrics list\|show` | discover every registered metric and the languages it covers |
 | `entities` (`ents`) | named entities with salience and knowledge-base identifiers |
@@ -164,6 +177,11 @@ text flesch --file post.md                        # alias: one metric, no --metr
 text lint --file post.de.md --output text
 text lint --file post.de.md --rules passive,bureaucratic --severity warn
 text lint rules                                   # every registered rule
+
+# Advertising law: what an Abmahnung would quote (AI Gateway key, or --offline)
+text compliance --url https://praxis.example/behandlungen --output text
+text compliance --file landingpage.md --offline --fail-on high
+text compliance policies                          # every check, with its provision
 
 # Did the rewrite help?
 text diff draft1.md draft2.md
@@ -402,6 +420,7 @@ Three gates, all of which still print the full result to stdout before failing, 
 text readability --file post.md --metrics flesch --fail-under 60      # reading ease: at least
 text readability --file post.de.md --metrics wstf1 --fail-over 10     # grade level: at most
 text lint --file post.md --fail-on-findings --severity warn           # no warn-level finding
+text compliance --file page.md --offline --fail-on high                # no high-risk HWG wording
 ```
 
 Pointing a gate the wrong way is an `invalid_args` error that names the flag you wanted, rather than a silently inverted verdict:
@@ -421,6 +440,59 @@ In a workflow:
     text readability --file docs/guide.md --metrics flesch --fail-under 60 --output text
     text lint --file docs/guide.md --severity warn --fail-on-findings --output text
 ```
+
+## Compliance: advertising law
+
+Health advertising in Germany is regulated by the Heilmittelwerbegesetz, and the Abmahnungen it produces quote the same few kinds of sentence again and again: a success promised as certain, a treatment "ohne Nebenwirkungen", a healing claim without a study behind it, a "Spezialist", a patient's thank-you letter, a before/after gallery for a cosmetic operation. `text compliance` finds those passages before someone else does.
+
+```
+$ text compliance --file praxis.md --output text
+§ 3 Satz 2 Nr. 2 Buchst. a HWG — Erfolgsversprechen (hwg-3-2a)
+  Erfolgsversprechen: Der Eindruck, ein Erfolg sei mit Sicherheit zu erwarten, ist irreführend — ein sicherer Behandlungserfolg lässt sich in der Medizin praktisch nie belegen.
+  → Garantie- und Absolutformulierungen streichen („garantiert“, „immer“, „100 %“, „dauerhaft“) und Ergebnisse als möglich, nicht als sicher beschreiben.
+  HIGH   L3    „garantiert“  [both, p=0.93]
+  LOW    L8    „garantieren“  [pattern, p=0.08]
+
+§ 3 Satz 2 Nr. 3 Buchst. b HWG — Angaben zu Person, Qualifikation oder Erfolgen (hwg-3-3b)
+  …
+  MEDIUM L12   „Mit über 20 Jahren Erfahrung behandeln wir Sie kompetent.“  [model, p=0.70]
+
+13 finding(s): 2 high, 1 medium, 10 low · model typesafe-ai/jev on 11 sentence(s) · $0.0009
+```
+
+**A finding is a risk, not a verdict.** Whether "heilt Rückenschmerzen" is unlawful depends on whether a study backs it, which no text check can see. Every finding names the provision (`law`), says why the passage is suspicious (`message`) and what to change (`suggestion`), and carries a `risk` of `low`, `medium` or `high`.
+
+**Two layers, and every finding says which one found it** (`source`):
+
+- `pattern` — the wording the guides and the Abmahnungen keep naming. Free, offline, no key; `--offline` runs this layer alone, which is what a CI gate without a secret wants.
+- `model` — a decision model answers each check's yes/no question for every sentence (with its neighbours, so "das" can be resolved), and once for the whole page where the check is about the page: advertising disguised as an independent guide, or copy aimed at children. It catches the implicit claim no pattern names.
+- `both` — a pattern hit the model agreed with, at the higher of the two risks. A pattern hit the model answered "no" to stays in the list — the wording is there — but drops to `low`, with the `probability` that says why: "Wir garantieren Ihnen einen Termin" is not a success guarantee.
+
+The model's yes-probability maps onto the risk: 0.85 and above is `high`, 0.65 `medium`, 0.5 `low`; below 0.5 nothing is reported. **Spans come from the CLI's tokenizer, never from the model**, so `start`/`end` are exact byte offsets and `excerpt` is exactly `text[start:end]`, the same contract as `text lint`. A pattern hit spans the phrase, a model finding spans its sentence, and a page-level finding is anchored at offset 0 with an empty excerpt.
+
+**Cost.** One call per sentence plus one for the page. Jev is billed per input token — each of the thirteen sentence questions sees the sentence with its neighbours — which comes to about 2 cents and 7 seconds for a long landing page of 250 sentences; the run reports what it paid in `cost_usd`. Answers are cached per sentence (`cache.ttl_compliance`, 24h), so re-checking an edited page pays only for the sentences whose text — or whose neighbours — changed. `--min-risk` and `--fail-on` filter a cached answer; they never cost a call.
+
+What the `hwg` policy checks — `text compliance policies` prints the same list from the registry:
+
+| check | provision | what it looks for |
+|---|---|---|
+| `hwg-3-1` | § 3 Satz 2 Nr. 1 | therapeutic effects stated as fact: "heilt", "beseitigt die Ursache", "klinisch bewiesen" |
+| `hwg-3-2a` | § 3 Satz 2 Nr. 2 a | success promised as certain: "garantiert", "100 % Erfolg", "nie wieder" |
+| `hwg-3-2b` | § 3 Satz 2 Nr. 2 b | risks played down: "ohne Nebenwirkungen", "völlig unbedenklich", "schmerzfrei" |
+| `hwg-3-2c` | § 3 Satz 2 Nr. 2 c, § 11 Abs. 1 Nr. 9 | advertising disguised as neutral information (page-level) |
+| `hwg-3-3a` | § 3 Satz 2 Nr. 3 a | composition and method: "rein pflanzlich", "ohne OP", "modernste Methode" |
+| `hwg-3-3b` | § 3 Satz 2 Nr. 3 b | person and success: "Spezialist", "führend", "Nr. 1", case counts |
+| `hwg-11-1-2` | § 11 Abs. 1 Nr. 2 | recommendations by doctors, scientists or celebrities |
+| `hwg-11-1-3` | § 11 Abs. 1 Nr. 3 | patient case histories |
+| `hwg-11-1-7` | § 11 Abs. 1 Nr. 7 | fear appeals and general health promises |
+| `hwg-11-1-11` | § 11 Abs. 1 Nr. 11 | testimonials and patient reviews |
+| `hwg-11-1-12` | § 11 Abs. 1 Nr. 12, Satz 3 Nr. 2 | copy aimed at children (page-level) |
+| `hwg-11-1-13` | § 11 Abs. 1 Nr. 13 | prize draws and raffles |
+| `hwg-11-1-14` | § 11 Abs. 1 Nr. 14, 15 | free samples and vouchers |
+| `hwg-11-1-s3` | § 11 Abs. 1 Satz 3 Nr. 1 | before/after comparisons for cosmetic surgery |
+| `hwg-11-2` | § 11 Abs. 2 | comparisons with another medicine or treatment |
+
+§ 11 applies outside the Fachkreise only, and the policy assumes the copy addresses the public, as a practice's website does. Pictures are not checked: a before/after finding means the text announces them. § 11 Abs. 1 Nr. 5 (pictures) and Nr. 8 (sales talks) have no check. The policy is German-only; English copy is refused with `unsupported_language` rather than reported clean.
 
 ## Entities and salience
 
@@ -813,7 +885,7 @@ Errors are a single JSON line on **stderr**, in every output format:
 | exit | class | codes |
 |---|---|---|
 | 0 | success | — |
-| 1 | generic | `generic` — including a failed `--fail-under` / `--fail-over` / `--fail-on-findings` gate |
+| 1 | generic | `generic` — including a failed `--fail-under` / `--fail-over` / `--fail-on-findings` / `--fail-on` gate |
 | 2 | auth | `auth_missing`, `auth_expired`, `auth_denied` |
 | 3 | quota / rate limit | `quota_exceeded`, `rate_limited` |
 | 4 | not found | `not_found` |
@@ -841,6 +913,13 @@ service_account_path = "~/secrets/text-sa.json"
 api_key = "fc-..."          # or export FIRECRAWL_API_KEY, which wins
 # base_url = "http://localhost:3002"   # a self-hosted Firecrawl
 
+[ai_gateway]
+api_key = "vck_..."         # or export AI_GATEWAY_API_KEY, which wins
+# base_url = "https://ai-gateway.vercel.sh"   # a proxy in front of the gateway
+
+[compliance]
+# model = "typesafe-ai/jev-1.14.0"   # empty uses typesafe-ai/jev; pin a version for stable results
+
 [docs]
 service_account_path = "~/secrets/text-sa.json"   # empty falls back to [entities]
 
@@ -861,6 +940,7 @@ ttl_entities = "24h"
 ttl_fetch = "24h"
 ttl_research = "24h"
 ttl_data = "24h"
+ttl_compliance = "24h"
 
 [logging]
 verbose = false
@@ -875,9 +955,11 @@ The `docs` section holds the Google Docs credential. Empty falls back to `entiti
 
 The `firecrawl` section is shared by `text fetch`, `--url`, and `text research` — one account, one quota. `FIRECRAWL_API_KEY` beats the config file, so CI can override a stored key without editing it. `text config list` fingerprints the key rather than printing it.
 
+The `ai_gateway` section holds the Vercel AI Gateway key `text compliance` spends, with the same precedence (`AI_GATEWAY_API_KEY` first) and the same fingerprinting in `text config list`.
+
 ## Roadmap / extending
 
-The registries are the point. There are seven, and each follows the same rule — **register, don't wire**:
+The registries are the point. There are nine, and each follows the same rule — **register, don't wire**:
 
 | registry | package | what it adds |
 |---|---|---|
@@ -887,17 +969,20 @@ The registries are the point. There are seven, and each follows the same rule �
 | knowledge sources | `internal/knowledge` | a database behind `text kb` and `text entities --enrich` |
 | fetchers | `internal/fetch` | a way to turn a URL into prose, behind `text fetch` and `--url`; optionally claiming the URLs only it can read |
 | research sources | `internal/research` | a literature index behind `text research`, with optional inspect and related-work capabilities |
+| data sources | `internal/data` | a structured-data catalogue behind `text data`, with running as an optional capability |
 | document decoders | `internal/doc` | a file format `--file` can read, decoded to markdown so `internal/strip` stays the one place markup becomes prose |
+| compliance policies | `internal/compliance` | a law to check copy against: its checks, their provisions, patterns and model questions, visible in `text compliance policies` |
 
 Each is one file with a `Register` call in `init()`: no command wiring, no switch statement, no list of features repeated anywhere.
 
-Shipped since 0.1.0: the lint engine, `diff`, `sentiment`, `classify`, ten more metrics, Markdown/HTML stripping, TOON output, knowledge-database lookups behind `text kb`, **the web as an input source** (`text fetch`, `--url`) and **literature search** (`text research`) on Firecrawl, **Google Docs** (`text docs`), the first feature that writes, and — newest — **document files as an input source** (`--file report.pdf`, `--from`), which closes the same gap for a file that `--url` closed for a page.
+Shipped since 0.1.0: the lint engine, `diff`, `sentiment`, `classify`, ten more metrics, Markdown/HTML stripping, TOON output, knowledge-database lookups behind `text kb`, **the web as an input source** (`text fetch`, `--url`) and **literature search** (`text research`) on Firecrawl, **Google Docs** (`text docs`), the first feature that writes, **document files as an input source** (`--file report.pdf`, `--from`), which closes the same gap for a file that `--url` closed for a page, **structured data** (`text data`), and — newest — **advertising-law review** (`text compliance`, HWG §§ 3 and 11) through a decision model on the Vercel AI Gateway.
 
 Still ahead:
 
 - **More metrics.** Further readability formulas, and measurements beyond readability.
 - **More lint rules**, and rule packs for languages beyond English and German.
 - **More backends.** A second knowledge source (Wikidata, an internal database), a credential-free fetcher for static pages, or a second literature index — each lands as a registration, not a rewrite.
+- **More policies.** The UWG's general misleading-advertising rules, the professional code for doctors (§ 27 MBO-Ä), the Lebensmittel health-claims regulation — each a policy file, not a new command.
 - **More document formats.** Same registry, same one-file cost. OCR is explicitly not on the list: a scanned PDF is reported as `empty_input` rather than guessed at.
 
 See [docs/EXTENDING.md](./docs/EXTENDING.md) for the extension recipes, with the real signatures from this repo.

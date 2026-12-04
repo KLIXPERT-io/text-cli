@@ -47,6 +47,24 @@ type Firecrawl struct {
 	BaseURL string `toml:"base_url"`
 }
 
+// AIGateway holds the credential for the Vercel AI Gateway, which `text
+// compliance` asks its decision model through. One section for the gateway
+// rather than a key under compliance, for the reason Firecrawl is one section:
+// it is one account and one budget, whatever feature spends it.
+type AIGateway struct {
+	APIKey string `toml:"api_key"`
+	// BaseURL points at a proxy in front of the gateway. Empty uses the
+	// public endpoint.
+	BaseURL string `toml:"base_url"`
+}
+
+// Compliance names the decision model `text compliance` asks. Empty is the
+// package default; pinning a version ("typesafe-ai/jev-1.14.0") keeps a
+// team's results stable across a model update.
+type Compliance struct {
+	Model string `toml:"model"`
+}
+
 // Docs holds the credential for the Google Docs feature. It is its own section
 // rather than a key under Entities because the two use different Google APIs
 // and a user may well want a key scoped to one of them — but an empty value
@@ -79,6 +97,9 @@ type Cache struct {
 	TTLFetch    string `toml:"ttl_fetch"`
 	TTLResearch string `toml:"ttl_research"`
 	TTLData     string `toml:"ttl_data"`
+	// TTLCompliance bounds how long a model's answer about one sentence is
+	// reused.
+	TTLCompliance string `toml:"ttl_compliance"`
 }
 
 type Logging struct {
@@ -87,16 +108,18 @@ type Logging struct {
 }
 
 type Config struct {
-	Defaults   Defaults  `toml:"defaults"`
-	Entities   Entities  `toml:"entities"`
-	Firecrawl  Firecrawl `toml:"firecrawl"`
-	Docs       Docs      `toml:"docs"`
-	Fetch      Fetch     `toml:"fetch"`
-	Research   Research  `toml:"research"`
-	Data       Data      `toml:"data"`
-	Cache      Cache     `toml:"cache"`
-	Logging    Logging   `toml:"logging"`
-	AutoUpdate bool      `toml:"auto_update"`
+	Defaults   Defaults   `toml:"defaults"`
+	Entities   Entities   `toml:"entities"`
+	Firecrawl  Firecrawl  `toml:"firecrawl"`
+	AIGateway  AIGateway  `toml:"ai_gateway"`
+	Compliance Compliance `toml:"compliance"`
+	Docs       Docs       `toml:"docs"`
+	Fetch      Fetch      `toml:"fetch"`
+	Research   Research   `toml:"research"`
+	Data       Data       `toml:"data"`
+	Cache      Cache      `toml:"cache"`
+	Logging    Logging    `toml:"logging"`
+	AutoUpdate bool       `toml:"auto_update"`
 	// Path the config was loaded from (empty if defaults).
 	path string
 }
@@ -117,7 +140,7 @@ func Default() *Config {
 		Defaults:   Defaults{Output: "", Lang: "auto", Metrics: "auto"},
 		Entities:   Entities{Provider: "google"},
 		Data:       Data{MaxCredits: DefaultDataMaxCredits},
-		Cache:      Cache{DefaultTTL: "24h", TTLEntities: "24h", TTLFetch: "24h", TTLResearch: "24h", TTLData: "24h"},
+		Cache:      Cache{DefaultTTL: "24h", TTLEntities: "24h", TTLFetch: "24h", TTLResearch: "24h", TTLData: "24h", TTLCompliance: "24h"},
 		Logging:    Logging{Format: "text"},
 		AutoUpdate: true,
 	}
@@ -226,6 +249,12 @@ func (c *Config) ResearchTTL() time.Duration { return parseTTL(c.Cache.TTLResear
 // buys a fresh answer when one has.
 func (c *Config) DataTTL() time.Duration { return parseTTL(c.Cache.TTLData, 24*time.Hour) }
 
+// ComplianceTTL returns the cache TTL for decision-model answers. An answer
+// depends only on the model and the sentence, so it does not go stale by
+// itself; the TTL is what lets a model update reach a sentence that never
+// changed.
+func (c *Config) ComplianceTTL() time.Duration { return parseTTL(c.Cache.TTLCompliance, 24*time.Hour) }
+
 func parseTTL(v string, fallback time.Duration) time.Duration {
 	d, err := time.ParseDuration(strings.TrimSpace(v))
 	if err != nil || d <= 0 {
@@ -253,6 +282,12 @@ func (c *Config) Get(key string) (string, bool) {
 		return c.Firecrawl.APIKey, true
 	case "firecrawl.base_url":
 		return c.Firecrawl.BaseURL, true
+	case "ai_gateway.api_key":
+		return c.AIGateway.APIKey, true
+	case "ai_gateway.base_url":
+		return c.AIGateway.BaseURL, true
+	case "compliance.model":
+		return c.Compliance.Model, true
 	case "docs.service_account_path":
 		return c.Docs.ServiceAccountPath, true
 	case "fetch.provider":
@@ -275,6 +310,8 @@ func (c *Config) Get(key string) (string, bool) {
 		return c.Cache.TTLResearch, true
 	case "cache.ttl_data":
 		return c.Cache.TTLData, true
+	case "cache.ttl_compliance":
+		return c.Cache.TTLCompliance, true
 	case "logging.verbose":
 		return fmt.Sprintf("%v", c.Logging.Verbose), true
 	case "logging.format":
@@ -307,6 +344,12 @@ func (c *Config) Set(key, value string) error {
 		c.Firecrawl.APIKey = strings.TrimSpace(value)
 	case "firecrawl.base_url":
 		c.Firecrawl.BaseURL = strings.TrimSpace(value)
+	case "ai_gateway.api_key":
+		c.AIGateway.APIKey = strings.TrimSpace(value)
+	case "ai_gateway.base_url":
+		c.AIGateway.BaseURL = strings.TrimSpace(value)
+	case "compliance.model":
+		c.Compliance.Model = strings.TrimSpace(value)
 	case "docs.service_account_path":
 		c.Docs.ServiceAccountPath = value
 	case "fetch.provider":
@@ -348,6 +391,11 @@ func (c *Config) Set(key, value string) error {
 			return fmt.Errorf("invalid duration: %q", value)
 		}
 		c.Cache.TTLData = value
+	case "cache.ttl_compliance":
+		if _, err := time.ParseDuration(value); err != nil {
+			return fmt.Errorf("invalid duration: %q", value)
+		}
+		c.Cache.TTLCompliance = value
 	case "logging.verbose":
 		c.Logging.Verbose = value == "true" || value == "1"
 	case "logging.format":
@@ -386,6 +434,9 @@ func Keys() []string {
 		"entities.language",
 		"firecrawl.api_key",
 		"firecrawl.base_url",
+		"ai_gateway.api_key",
+		"ai_gateway.base_url",
+		"compliance.model",
 		"docs.service_account_path",
 		"fetch.provider",
 		"research.source",
@@ -397,6 +448,7 @@ func Keys() []string {
 		"cache.ttl_fetch",
 		"cache.ttl_research",
 		"cache.ttl_data",
+		"cache.ttl_compliance",
 		"logging.verbose",
 		"logging.format",
 		"auto_update",
@@ -411,7 +463,7 @@ func Keys() []string {
 // firecrawl.api_key` still returns the real value — asking for one key by name
 // is deliberate, listing them all is not.
 func Secret(key string) bool {
-	return key == "firecrawl.api_key"
+	return key == "firecrawl.api_key" || key == "ai_gateway.api_key"
 }
 
 // Redact renders a secret as a fingerprint: enough to tell two keys apart or

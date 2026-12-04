@@ -162,7 +162,7 @@ Errors are a single JSON line on **stderr**, in every output format:
 | exit | class | codes | what to do |
 |---|---|---|---|
 | 0 | ok | — | — |
-| 1 | generic | `generic` | read the message. A failed `--fail-under` / `--fail-over` / `--fail-on-findings` gate lands here, **and the full result was still printed to stdout** |
+| 1 | generic | `generic` | read the message. A failed `--fail-under` / `--fail-over` / `--fail-on-findings` / `--fail-on` gate lands here, **and the full result was still printed to stdout** |
 | 2 | auth | `auth_missing`, `auth_expired`, `auth_denied` | a credential problem — see below. **Do not retry**; tell the user which one is missing |
 | 3 | quota / rate | `quota_exceeded`, `rate_limited` | back off; check `retry_after_sec`. `quota_exceeded` means out of credits and will not fix itself |
 | 4 | not found | `not_found` | wrong `--file` path, or a `kb`/`research` lookup with no match |
@@ -180,6 +180,7 @@ Errors are a single JSON line on **stderr**, in every output format:
 | `entities`, `sentiment`, `classify` | `--service-account`, `TEXT_SERVICE_ACCOUNT`, `GOOGLE_APPLICATION_CREDENTIALS`, config `entities.service_account_path`, then Application Default Credentials |
 | `fetch`, `--url` on a web page | `FIRECRAWL_API_KEY`, then config `firecrawl.api_key` |
 | `data find`, `data tool`, `data run` | `FIRECRAWL_API_KEY`, then config `firecrawl.api_key` — only `run` spends credits |
+| `compliance` (not `--offline`) | `AI_GATEWAY_API_KEY`, then config `ai_gateway.api_key` — the Vercel AI Gateway |
 | `docs`, `--url` on a Google Doc | `--service-account`, `TEXT_SERVICE_ACCOUNT`, `GOOGLE_APPLICATION_CREDENTIALS`, config `docs.service_account_path`, then config `entities.service_account_path` — **plus the document shared with that service account** |
 
 `readability`, `lint`, `diff`, `metrics`, `kb`, and `research` need **no credentials at all**.
