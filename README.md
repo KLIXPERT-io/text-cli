@@ -648,7 +648,7 @@ text research papers "sepsis biomarkers" --limit 25 --output ndjson |
 
 ## Data: records, not pages
 
-Some facts live in a database rather than on a page: a company's founding year and headcount, a listed company's income statement, where a person works now and what they did before, an economic series, the sites that send a domain its traffic. `text data` reaches them through [Firecrawl's Alexandria](https://www.firecrawl.dev/alexandria) catalogue — well over a thousand tools from a few hundred providers.
+Some facts live in a database rather than on a page: a company's founding year and headcount, a listed company's income statement, where a person works now and what they did before, an economic series, the sites that send a domain its traffic. `text data` reaches them through [Firecrawl's Alexandria](https://alexandria.firecrawl.dev) catalogue — well over a thousand tools from a few hundred providers.
 
 ```bash
 # Which tools fit — free, nothing runs
