@@ -286,6 +286,12 @@ func TestFetcherForRoutesPerURL(t *testing.T) {
 			want:  fetch.FetcherFirecrawl,
 		},
 		{
+			name:  "a spreadsheet routes to the sheets backend",
+			state: State{Cfg: config.Default()},
+			url:   "https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBd/edit#gid=0",
+			want:  fetch.FetcherGoogleSheets,
+		},
+		{
 			name:  "an unclaimed URL falls through to the default",
 			state: State{Cfg: config.Default()},
 			url:   pageURL,

@@ -257,7 +257,7 @@ func newDocsTestRoot(t *testing.T, st *State, endpoint string) (*cobra.Command, 
 
 	root := &cobra.Command{Use: "text", SilenceUsage: true, SilenceErrors: true}
 	root.PersistentFlags().StringVar(&st.OutputFormat, "output", st.OutputFormat, "")
-	root.AddCommand(newDocsCmd())
+	root.AddCommand(newDocsCmd(), newSheetsCmd())
 
 	buf := &bytes.Buffer{}
 	root.SetOut(buf)

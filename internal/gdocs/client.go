@@ -9,6 +9,7 @@ import (
 	drive "google.golang.org/api/drive/v3"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
+	sheets "google.golang.org/api/sheets/v4"
 )
 
 // commentFields is the field mask for a comment read.
@@ -67,12 +68,17 @@ func ValidateSuggestions(mode string) error {
 	return nil
 }
 
-// Client talks to the Docs and Drive APIs as one identity.
+// Client talks to the Docs or Sheets API, and to Drive, as one identity.
+//
+// Exactly one of docs and sheets is set, by Options.Kind: a client opened for a
+// spreadsheet holds no token that could read a document, and the other way
+// round.
 type Client struct {
-	docs  *docs.Service
-	drive *drive.Service
-	acct  Account
-	opts  Options
+	docs   *docs.Service
+	sheets *sheets.Service
+	drive  *drive.Service
+	acct   Account
+	opts   Options
 }
 
 // Open resolves credentials and constructs the API clients.
@@ -103,12 +109,19 @@ func Open(ctx context.Context, opts Options) (*Client, error) {
 	}
 
 	c := &Client{acct: acct, opts: opts}
-	if c.docs, err = docs.NewService(ctx, clientOpts...); err != nil {
-		return nil, translate(err, acct, opts.Write)
+	switch opts.Kind {
+	case KindSpreadsheet:
+		if c.sheets, err = sheets.NewService(ctx, clientOpts...); err != nil {
+			return nil, translate(err, acct, opts.Kind, opts.Write)
+		}
+	default:
+		if c.docs, err = docs.NewService(ctx, clientOpts...); err != nil {
+			return nil, translate(err, acct, opts.Kind, opts.Write)
+		}
 	}
 	if opts.Comments {
 		if c.drive, err = drive.NewService(ctx, clientOpts...); err != nil {
-			return nil, translate(err, acct, opts.Write)
+			return nil, translate(err, acct, opts.Kind, opts.Write)
 		}
 	}
 	return c, nil
@@ -181,6 +194,10 @@ func (c *Client) Read(ctx context.Context, id string, o ReadOptions) (*Document,
 
 // get performs the documents.get call.
 func (c *Client) get(ctx context.Context, id, suggestions string) (*docs.Document, error) {
+	if c.docs == nil {
+		return nil, errs.New(errs.CodeProviderUnavailable, "this client was opened for a spreadsheet, not a document").
+			WithHint("This is a build problem, not a configuration one.")
+	}
 	if suggestions == "" {
 		suggestions = SuggestionsClean
 	}
@@ -201,7 +218,7 @@ func (c *Client) get(ctx context.Context, id, suggestions string) (*docs.Documen
 		Context(ctx).
 		Do()
 	if err != nil {
-		return nil, translate(err, c.acct, c.opts.Write)
+		return nil, translate(err, c.acct, c.opts.Kind, c.opts.Write)
 	}
 	return doc, nil
 }
@@ -285,7 +302,7 @@ func (c *Client) Comments(ctx context.Context, id string, o CommentOptions) ([]C
 			return nil
 		})
 	if err != nil {
-		return nil, translate(err, c.acct, c.opts.Write)
+		return nil, translate(err, c.acct, c.opts.Kind, c.opts.Write)
 	}
 	if o.Limit > 0 && len(out) > o.Limit {
 		out = out[:o.Limit]
@@ -333,7 +350,7 @@ func convertComment(cm *drive.Comment) Comment {
 func (c *Client) AddComment(ctx context.Context, id, content string) (*Comment, error) {
 	if strings.TrimSpace(content) == "" {
 		return nil, errs.New(errs.CodeInvalidArgs, "a comment needs text").
-			WithHint(`Pass it as an argument or with --text: text docs comment <doc> "this paragraph is unclear".`)
+			WithHint(`Pass it as an argument or with --text: ` + c.opts.Kind.command() + ` comment <id> "this paragraph is unclear".`)
 	}
 	if c.drive == nil {
 		return nil, errs.New(errs.CodeProviderUnavailable, "this client was opened without comment access").
@@ -348,7 +365,7 @@ func (c *Client) AddComment(ctx context.Context, id, content string) (*Comment, 
 		Context(ctx).
 		Do()
 	if err != nil {
-		return nil, translate(err, c.acct, true)
+		return nil, translate(err, c.acct, c.opts.Kind, true)
 	}
 	out := convertComment(cm)
 	return &out, nil
@@ -373,11 +390,11 @@ func (c *Client) Reply(ctx context.Context, id, commentID string, o ReplyOptions
 	}
 	if strings.TrimSpace(commentID) == "" {
 		return nil, errs.New(errs.CodeInvalidArgs, "no comment id").
-			WithHint("List the threads first: text docs comments <doc>.")
+			WithHint("List the threads first: " + c.opts.Kind.command() + " comments <id>.")
 	}
 	if strings.TrimSpace(o.Content) == "" && o.Action == "" {
 		return nil, errs.New(errs.CodeInvalidArgs, "a reply needs text or an action").
-			WithHint(`Pass text, or use --resolve: text docs reply <doc> <comment-id> "done" --resolve.`)
+			WithHint(`Pass text, or use --resolve: ` + c.opts.Kind.command() + ` reply <id> <comment-id> "done" --resolve.`)
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.opts.EffectiveTimeout())
@@ -388,7 +405,7 @@ func (c *Client) Reply(ctx context.Context, id, commentID string, o ReplyOptions
 		Context(ctx).
 		Do()
 	if err != nil {
-		return nil, translate(err, c.acct, true)
+		return nil, translate(err, c.acct, c.opts.Kind, true)
 	}
 	out := &Reply{ID: r.Id, Content: r.Content, Action: r.Action, CreatedTime: r.CreatedTime}
 	if r.Author != nil {
@@ -630,7 +647,7 @@ func (c *Client) batch(ctx context.Context, id, revision string, reqs ...*docs.R
 		WriteControl: &docs.WriteControl{RequiredRevisionId: revision},
 	}).Context(ctx).Do()
 	if err != nil {
-		return nil, translate(err, c.acct, true)
+		return nil, translate(err, c.acct, c.opts.Kind, true)
 	}
 	return resp, nil
 }

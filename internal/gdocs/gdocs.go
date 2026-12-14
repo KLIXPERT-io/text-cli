@@ -1,4 +1,5 @@
-// Package gdocs reads and edits Google Docs through a service account.
+// Package gdocs reads and edits Google Docs and Google Sheets through a
+// service account.
 //
 // It is the first capability in this repo that writes to something other than
 // stdout, and that shapes every decision here. A wrong readability score is a
@@ -50,6 +51,9 @@ const (
 	ScopeDocuments     = "https://www.googleapis.com/auth/documents"
 	ScopeDriveRead     = "https://www.googleapis.com/auth/drive.readonly"
 	ScopeDrive         = "https://www.googleapis.com/auth/drive"
+
+	ScopeSpreadsheetsRead = "https://www.googleapis.com/auth/spreadsheets.readonly"
+	ScopeSpreadsheets     = "https://www.googleapis.com/auth/spreadsheets"
 )
 
 // Document is one Google Doc, reduced to what this CLI needs.
@@ -178,7 +182,8 @@ var otherWorkspaceURL = regexp.MustCompile(`/(spreadsheets|presentation|forms|dr
 // It accepts what a user actually has in their clipboard — the full edit URL,
 // with or without a heading fragment — and rejects the neighbouring Workspace
 // file types by name. `text docs` is Google Docs only, and "unsupported id"
-// would be a confusing way to say "that is a spreadsheet".
+// would be a confusing way to say "that is a spreadsheet" — a spreadsheet is
+// pointed at `text sheets` instead.
 func ParseDocID(raw string) (string, error) {
 	v := strings.TrimSpace(raw)
 	if v == "" {
@@ -187,8 +192,11 @@ func ParseDocID(raw string) (string, error) {
 	}
 
 	if m := otherWorkspaceURL.FindStringSubmatch(v); m != nil {
+		if m[1] == "spreadsheets" {
+			return "", errs.New(errs.CodeInvalidArgs, "that is a Google Sheet, not a Google Doc").
+				WithHint("Use text sheets for spreadsheets: text sheets read " + v + ".")
+		}
 		kind := map[string]string{
-			"spreadsheets": "Google Sheet",
 			"presentation": "Google Slides deck",
 			"forms":        "Google Form",
 			"drawings":     "Google Drawing",

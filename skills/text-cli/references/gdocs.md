@@ -10,7 +10,7 @@ text docs replace <doc> --find X --replace Y
 text docs insert <doc> [text]        # append a paragraph
 ```
 
-`<doc>` is a document URL or the bare id. **Google Docs only** — a Sheets, Slides, or Forms URL is rejected by name.
+`<doc>` is a document URL or the bare id. **Google Docs only** — a Sheets URL is pointed at `text sheets` ([gsheets.md](gsheets.md)); a Slides or Forms URL is rejected by name.
 
 **Free** (no per-call billing) but **credentialed**: a service account key, and the document shared with it. **Nothing here is cached** — the document may be being edited right now.
 

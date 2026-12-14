@@ -353,6 +353,7 @@ It reads text in and writes data out, so it composes:
 		newKBCmd(),
 		newFetchCmd(),
 		newDocsCmd(),
+		newSheetsCmd(),
 		newResearchCmd(),
 		newDataCmd(),
 		newConfigCmd(),

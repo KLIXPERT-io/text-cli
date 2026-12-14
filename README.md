@@ -14,6 +14,7 @@ A fast, LLM-friendly Go CLI for text analysis. It reads prose from stdin, a file
 - **`--file` reads documents, not just text files.** PDF, DOCX, PPTX, ODT, ODS, EPUB and RTF are decoded to markdown before analysis — no `pdftotext`, no `pandoc` — so `text lint --file report.pdf` reports on the file a colleague actually sent, with the heading structure intact. `--file` is repeatable, and binary input that no decoder reads is refused rather than scored. `text extract report.pdf` prints the same markdown, writes it with `--out`, or pipes it onwards.
 - **`--url` reads the web.** `text fetch` scrapes any page to clean prose via Firecrawl, and every analysis command takes `--url` directly — so `text entities --url https://…` works without a pipe. Pages are cached, so analysing one page three ways costs one scrape.
 - **`text docs` works with Google Docs.** Read a document as prose, read the comments on it, reply and resolve, replace a passage, insert a paragraph. A Google Docs URL routes there automatically, so `text lint --url <doc-url>` reports what to fix in a document — and `text docs replace` applies it. Access is granted by sharing the document with the CLI's service account, like a colleague.
+- **`text sheets` works with Google Sheets.** Every visible sheet comes back as a markdown table, one row per line, with `--sheet` and A1 `--range` to narrow it. A Sheets URL routes there automatically too, so `text lint --url <sheet-url>` checks a content plan or a sheet of ad texts row by row. Then fix it in place: set one cell (refused if the cell changed since you read it), find and replace across cells (refused when ambiguous), or append a row. The comment threads can be read and answered. Same service account, same sharing rule.
 - **`text research`** searches scientific literature (arXiv, PubMed, DOI) and returns abstracts — which are prose, so the rest of the CLI composes straight onto them.
 - **`text data`** reaches records a page only paraphrases — a company's profile and filings, a person's roles, an economic series, a website's traffic — through Firecrawl's Alexandria catalogue. Finding a tool is free; a run is priced before it is paid for, refused above a credit ceiling, and cached.
 - **`text compliance` flags advertising copy that probably breaks a law** — today the Heilmittelwerbegesetz (§§ 3, 11 HWG) for doctors', clinics' and health products' pages: success guarantees, "ohne Nebenwirkungen", unproven healing claims, "Spezialist", testimonials, before/after. A free offline pattern layer, plus a decision model (TypeSafe's Jev, through the Vercel AI Gateway) asked about every sentence — with exact byte offsets, the provision, and what to change.
@@ -90,11 +91,11 @@ Those three call the [Google Cloud Natural Language API v1](https://cloud.google
 
    A path that is configured but does not exist is an `auth_missing` error rather than a silent fallback to ADC, so a typo surfaces immediately instead of as a confusing permission error later.
 
-### Google Docs access (only for `text docs` and Google Docs URLs)
+### Google Docs and Sheets access (only for `text docs`, `text sheets` and Google URLs)
 
-`text docs` authenticates as a **service account**, and a service account sees a document only when the document has been shared with it — exactly like a colleague. There is no consent screen and no way for the CLI to grant itself access.
+`text docs` and `text sheets` authenticate as a **service account**, and a service account sees a document or spreadsheet only when it has been shared with it — exactly like a colleague. There is no consent screen and no way for the CLI to grant itself access.
 
-1. **Enable both APIs** on a Google Cloud project: [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) and [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com). Drive is not optional: comments do not exist in the Docs API.
+1. **Enable the APIs** on a Google Cloud project: [Google Docs API](https://console.cloud.google.com/apis/library/docs.googleapis.com) for documents, [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) for spreadsheets, and [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) for both. Drive is not optional: comments do not exist in the Docs or Sheets API.
 2. **Create a service account and a JSON key**, exactly as above — the same key works for both features.
 3. **Point `text` at it**, then print the address to share with:
 
@@ -104,9 +105,9 @@ Those three call the [Google Cloud Natural Language API v1](https://cloud.google
    # text-cli@your-project.iam.gserviceaccount.com
    ```
 
-4. **Share the document with that address** — open it in Google Docs, click Share, paste the address, pick **Viewer** to read or **Editor** to write, and untick "Notify people".
+4. **Share the document or spreadsheet with that address** — open it in Google Docs or Sheets, click Share, paste the address, pick **Viewer** to read or **Editor** to write, and untick "Notify people". `text sheets whoami` prints the same address.
 
-The credential chain is the shared one: `--service-account`, then `TEXT_SERVICE_ACCOUNT`, then `GOOGLE_APPLICATION_CREDENTIALS`, then `docs.service_account_path`, then `entities.service_account_path`. One machine usually has one Google credential, so a key already configured for `text entities` works here once the two APIs are enabled on its project.
+The credential chain is the shared one: `--service-account`, then `TEXT_SERVICE_ACCOUNT`, then `GOOGLE_APPLICATION_CREDENTIALS`, then `docs.service_account_path`, then `entities.service_account_path`. One machine usually has one Google credential, so a key already configured for `text entities` works here once the APIs are enabled on its project. `text sheets` uses the same chain and the same `docs.service_account_path`.
 
 Google answers a request for a document you cannot see with **404, not 403** — deliberately, so an id cannot be probed. `text` reports that as what it almost always is, with the address to fix it already in the hint:
 
@@ -160,6 +161,7 @@ Check the [language support table](https://cloud.google.com/natural-language/doc
 | `extract` (`convert`, `md`) | a document file as markdown: print it, write it, or pipe it onwards |
 | `fetch` (`scrape`, `read`) | a web page as clean prose, ready for any other command |
 | `docs read\|comments\|comment\|reply\|replace\|insert\|whoami` (`gdocs`) | Google Docs: read, review, and edit |
+| `sheets read\|set\|replace\|append\|comments\|reply\|whoami` (`gsheets`) | Google Sheets: read as markdown tables, edit cells, review comments |
 | `research papers\|paper\|similar` | scientific literature search, one paper by id, related work |
 | `data find\|tool\|run` | structured-data tools: which fit a question, what one takes, and its answer (billed) |
 | `config get\|set\|list\|path` | configuration |
@@ -213,6 +215,13 @@ text docs comments <doc-url>                      # open review threads, with th
 text lint --url <doc-url>                         # what to fix, at byte offsets
 text docs replace <doc-url> --find "…" --replace "…"
 text docs reply <doc-url> <comment-id> "done" --resolve
+
+# Google Sheets (same service account, shared with the spreadsheet)
+text sheets read <sheet-url>                      # every visible sheet, as markdown tables
+text sheets read <sheet-url> --sheet "Texte" --range B2:B200 --output text
+text lint --url <sheet-url>                       # one table row = one sentence
+text sheets set <sheet-url> "Texte!B2" "…" --expect "<old value>"
+text sheets replace <sheet-url> --find "…" --replace "…"
 
 # Scientific literature (no credentials required)
 text research papers "how is text readability measured?"
@@ -313,7 +322,7 @@ A third, fixed bound of 64 MiB applies to what a document may **expand to** whil
 | `-f, --file <path>` | read the text from a file, decoding a document format if it is one (`-` for stdin); repeatable |
 | `--from auto\|text\|docx\|epub\|ods\|odt\|pdf\|pptx\|rtf` | force the input format; `auto` detects it, `text` disables decoding |
 | `--url <url>` | fetch a web page and analyse it; repeatable |
-| `--fetcher <name>` | backend for `--url` and `text fetch` (default `firecrawl`; a Google Docs URL routes to `gdocs` unless this names one) |
+| `--fetcher <name>` | backend for `--url` and `text fetch` (default `firecrawl`; a Google Docs URL routes to `gdocs` and a Google Sheets URL to `gsheets` unless this names one) |
 | `--main-content` | drop nav, headers, and footers from a fetched page (default true) |
 | `--input-format text\|lines\|jsonl` | one document, one per line, or one JSON object per line |
 | `--text-field <name>` | JSONL field holding the text (default `text`) |
@@ -608,7 +617,65 @@ text docs replace <doc-url> --find "<excerpt>" --replace "<your rewrite>"
 - **Documents are never cached.** Reading one is free and it may be being typed into right now, so a stored copy would only ever be a way to be wrong. Every other `--url` page is still cached for 24h.
 - **Pending suggestions are left out by default** (`--suggestions clean`): the score of "the text plus everything anyone has proposed" is a score of a document that does not exist. `--suggestions accepted` reads it the other way.
 - **Images, equations, and footnote markers contribute no prose**, and a table of contents is skipped rather than counted a second time.
-- **Google Docs only.** A Sheets, Slides, or Forms URL is rejected by name, not with a puzzling "invalid id".
+- **Google Docs only.** A Sheets URL is pointed at `text sheets`; a Slides or Forms URL is rejected by name, not with a puzzling "invalid id".
+
+## Google Sheets
+
+`text sheets` reads and edits a spreadsheet the way `text docs` does a document. Copy often lives in one — a content plan, ad texts, meta descriptions, one per row — and this is how it gets measured without exporting a CSV first.
+
+```bash
+# The address to share spreadsheets with (the same one text docs uses)
+text sheets whoami
+
+# Every visible sheet, as markdown tables; the sheets field lists them all with their gid
+text sheets read <sheet-url>
+text sheets read <sheet-url> --output table          # one line per sheet: gid, title, hidden, rows, columns
+
+# One sheet, by title or gid, and a range in A1 notation
+text sheets read <sheet-url> --sheet "Q3 Plan" --output text
+text sheets read <sheet-url> --range "Texte!B2:B200" --output text | text lint
+
+# Analyse it directly — a Google Sheets URL routes to this backend
+text lint --url <sheet-url>
+text compliance --url <sheet-url>
+
+# Edit it
+text sheets set <sheet-url> "Texte!B2" "Termine ab Montag." --expect "Termine diese Woche."
+text sheets replace <sheet-url> --find "Die Inanspruchnahme" --replace "Die Nutzung" --dry-run
+text sheets replace <sheet-url> --find "2025" --replace "2026" --range "Texte!D2:D" --all
+text sheets append <sheet-url> --sheet Texte "Grauer Star" "Kurz erklärt in drei Minuten."
+
+# The review threads, and answering them
+text sheets comments <sheet-url>
+text sheets reply <sheet-url> <comment-id> "Auf 90 Zeichen gekürzt." --resolve
+```
+
+How a spreadsheet becomes text:
+
+- **One markdown table per sheet**, first row as the header. With more than one sheet in the output, each table gets the sheet's title as a heading; a single sheet gets none, because "Sheet1" is not text anybody wrote.
+- **A cell is what the sheet shows**: the formatted number, the date in the sheet's locale, the result of a formula rather than the formula.
+- **Empty rows and the empty columns around the data are dropped**, so a table that starts in C3 does not carry two blank columns. A line break or a `|` inside a cell is flattened or escaped, so a row stays one table row.
+- **The strip pass reads each table row as one sentence.** A sheet of headlines is scored headline by headline, and a lint finding's excerpt is the row's text.
+
+What keeps a write safe — and the one thing that cannot:
+
+- **The Sheets API cannot pin a write to what was read.** Docs can (`requiredRevisionId`), so a concurrent edit in a document is rejected; in a spreadsheet it would be overwritten. The guards below narrow that window to one request; they do not close it.
+- **`set` writes exactly one cell, read first.** The result carries the `previous` value. `--expect "<old>"` refuses the write unless the cell still shows that value — use it whenever the new value was derived from the old one.
+- **`replace` counts before it writes.** The matches are listed by cell (`'Texte'!B3`), an ambiguous find is refused unless `--all`, no match is `not_found`, and if the API then reports a different count than the read, the result carries a `warning` that the sheet changed in between.
+- **Formulas are safe by default.** `replace` never searches them; `set` refuses to overwrite one without `--overwrite-formula`.
+- **Values are stored as given** (`--input raw`), so copy that starts with `=` or `+` stays text. `--input user` parses like typing into Sheets.
+- **A multi-sheet spreadsheet must name the target sheet** for `set` and `append` (and for a bare `--range` in `replace`); hidden sheets are only written when named.
+- **`append` inserts a row** after the table and pushes anything below it down, never over it.
+- **`--dry-run`** on every write reads, validates and reports without writing. Read commands hold `spreadsheets.readonly` / `drive.readonly`.
+
+Limits worth knowing:
+
+- **No new comments.** A comment posted through the Drive API is not attached to a cell, and the Sheets editor shows only comments on cells, so `text sheets comment` would post something nobody sees in the spreadsheet. Replying to an existing thread works.
+- **Hidden sheets are skipped** unless you pass `--include-hidden` or name one with `--sheet`: they are usually lookup tables and helper formulas. Chart-only sheets have no cells and are never read.
+- **The `#gid` in a pasted URL is ignored.** The browser writes whichever tab was open; `--sheet` is the explicit choice. `--url` always reads every visible sheet.
+- **A spreadsheet published to the web** (`/spreadsheets/d/e/…/pubhtml`) is a public page with no file id. It is left to the web scraper, not to the Sheets API.
+- **Spreadsheets are never cached**, for the same reason documents are not.
+- **A lint excerpt from a sheet is a row's text**, cells joined by commas; `replace --find` wants the part inside one cell.
 
 ## Research: the literature
 
@@ -951,7 +1018,7 @@ Manage it with `text config get|set|list|path`. `text config list` prints every 
 
 The `entities` section also governs `sentiment` and `classify`: they share the provider, the credential chain, and `cache.ttl_entities`. Knowledge lookups (`text kb`, `--enrich`) use the same cache directory with a fixed 24h TTL; `--cache-ttl` overrides it per call.
 
-The `docs` section holds the Google Docs credential. Empty falls back to `entities.service_account_path`, so one key can serve both — the two features call different Google APIs, which is why the key can also be split if you want one scoped to each.
+The `docs` section holds the Google Docs and Google Sheets credential. Empty falls back to `entities.service_account_path`, so one key can serve both — the two features call different Google APIs, which is why the key can also be split if you want one scoped to each.
 
 The `firecrawl` section is shared by `text fetch`, `--url`, and `text research` — one account, one quota. `FIRECRAWL_API_KEY` beats the config file, so CI can override a stored key without editing it. `text config list` fingerprints the key rather than printing it.
 
@@ -975,7 +1042,7 @@ The registries are the point. There are nine, and each follows the same rule —
 
 Each is one file with a `Register` call in `init()`: no command wiring, no switch statement, no list of features repeated anywhere.
 
-Shipped since 0.1.0: the lint engine, `diff`, `sentiment`, `classify`, ten more metrics, Markdown/HTML stripping, TOON output, knowledge-database lookups behind `text kb`, **the web as an input source** (`text fetch`, `--url`) and **literature search** (`text research`) on Firecrawl, **Google Docs** (`text docs`), the first feature that writes, **document files as an input source** (`--file report.pdf`, `--from`), which closes the same gap for a file that `--url` closed for a page, **structured data** (`text data`), and — newest — **advertising-law review** (`text compliance`, HWG §§ 3 and 11) through a decision model on the Vercel AI Gateway.
+Shipped since 0.1.0: the lint engine, `diff`, `sentiment`, `classify`, ten more metrics, Markdown/HTML stripping, TOON output, knowledge-database lookups behind `text kb`, **the web as an input source** (`text fetch`, `--url`) and **literature search** (`text research`) on Firecrawl, **Google Docs** (`text docs`), the first feature that writes, **Google Sheets** (`text sheets`), **document files as an input source** (`--file report.pdf`, `--from`), which closes the same gap for a file that `--url` closed for a page, **structured data** (`text data`), and — newest — **advertising-law review** (`text compliance`, HWG §§ 3 and 11) through a decision model on the Vercel AI Gateway.
 
 Still ahead:
 
@@ -989,7 +1056,7 @@ See [docs/EXTENDING.md](./docs/EXTENDING.md) for the extension recipes, with the
 
 ## Non-goals
 
-- **No writes except where you name the target.** Everything that measures text only reads it: `readability`, `lint`, `diff`, `entities`, `fetch` and the rest print numbers and findings and change nothing. The one exception is `text docs`, which edits a Google Doc you named, with a service account you configured, on a document somebody shared with it — and even there the write path is narrow (one literal replacement or one inserted paragraph), refuses an ambiguous match, and pins the revision it read so a concurrent edit is rejected rather than overwritten.
+- **No writes except where you name the target.** Everything that measures text only reads it: `readability`, `lint`, `diff`, `entities`, `fetch` and the rest print numbers and findings and change nothing. The exceptions are `text docs` and `text sheets`, which edit a Google Doc or Sheet you named, with a service account you configured, on a file somebody shared with it — and even there the write path is narrow (one literal replacement, one inserted paragraph, one cell, one appended row), refuses an ambiguous match, and, for a document, pins the revision it read so a concurrent edit is rejected rather than overwritten; for a spreadsheet, whose API cannot do that, `--expect` and a re-checked count narrow the window instead.
 - No rewriting on your behalf — `text` does not decide what your text should say. It tells a human or an LLM exactly where to change it.
 - No web UI, no daemon mode.
 - No visualisation — pipe CSV into your plotting tool of choice.

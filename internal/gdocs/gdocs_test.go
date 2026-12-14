@@ -132,6 +132,23 @@ func TestOptionsScopes(t *testing.T) {
 			opts: Options{Write: true, Comments: true},
 			want: []string{ScopeDocuments, ScopeDrive},
 		},
+		{
+			// A spreadsheet client holds no Docs scope at all, and a document
+			// client no Sheets scope: each token reaches one content API.
+			name: "a spreadsheet read asks for read-only Sheets and nothing of Docs",
+			opts: Options{Kind: KindSpreadsheet},
+			want: []string{ScopeSpreadsheetsRead},
+		},
+		{
+			name: "spreadsheet comments add read-only Drive",
+			opts: Options{Kind: KindSpreadsheet, Comments: true},
+			want: []string{ScopeSpreadsheetsRead, ScopeDriveRead},
+		},
+		{
+			name: "commenting on a spreadsheet asks for Sheets and Drive write",
+			opts: Options{Kind: KindSpreadsheet, Write: true, Comments: true},
+			want: []string{ScopeSpreadsheets, ScopeDrive},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -146,20 +163,32 @@ func TestOptionsScopes(t *testing.T) {
 func TestShareHintNamesTheAddress(t *testing.T) {
 	acct := Account{Email: "text-cli@proj.iam.gserviceaccount.com"}
 
-	read := shareHint(acct, false)
+	read := shareHint(acct, KindDocument, false)
 	if !strings.Contains(read, acct.Email) {
 		t.Fatalf("read hint = %q, want the service account address in it", read)
 	}
 	if !strings.Contains(read, "Viewer") {
 		t.Errorf("read hint asks for more than it needs: %q", read)
 	}
-	if write := shareHint(acct, true); !strings.Contains(write, "Editor") {
+	if write := shareHint(acct, KindDocument, true); !strings.Contains(write, "Editor") {
 		t.Errorf("write hint = %q, want it to ask for Editor", write)
 	}
 	// Application Default Credentials name no address this CLI can read, and a
 	// hint that says "share it with " and stops is worse than one that explains.
-	if adc := shareHint(Account{}, false); strings.Contains(adc, "Share the document with  ") {
+	if adc := shareHint(Account{}, KindDocument, false); strings.Contains(adc, "Share the document with  ") {
 		t.Errorf("ADC hint has an empty address in it: %q", adc)
+	}
+}
+
+func TestShareHintNamesTheSpreadsheetApp(t *testing.T) {
+	acct := Account{Email: "text-cli@proj.iam.gserviceaccount.com"}
+	hint := shareHint(acct, KindSpreadsheet, false)
+	// Telling someone to open a spreadsheet "in Google Docs" sends them to the
+	// wrong app's Share dialog.
+	for _, want := range []string{"Share the spreadsheet with", "Google Sheets", "text sheets whoami"} {
+		if !strings.Contains(hint, want) {
+			t.Errorf("hint = %q, want it to contain %q", hint, want)
+		}
 	}
 }
 

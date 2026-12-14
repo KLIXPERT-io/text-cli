@@ -16,7 +16,56 @@ const (
 	consoleServiceAccounts = "https://console.cloud.google.com/iam-admin/serviceaccounts"
 	apiLibraryDocs         = "https://console.cloud.google.com/apis/library/docs.googleapis.com"
 	apiLibraryDrive        = "https://console.cloud.google.com/apis/library/drive.googleapis.com"
+	apiLibrarySheets       = "https://console.cloud.google.com/apis/library/sheets.googleapis.com"
 )
+
+// Kind is the sort of Workspace file a client is opened for.
+//
+// It decides two things and nothing else: which content API the client holds a
+// token for, and how the errors name the file. Comments are the same Drive
+// resource for both, which is why one client type serves both and a second
+// package would only duplicate the credential handling and the error mapping.
+type Kind string
+
+const (
+	// KindDocument is a Google Doc, read through the Docs API. It is the zero
+	// value so every caller written before Sheets existed keeps its meaning.
+	KindDocument Kind = ""
+	// KindSpreadsheet is a Google Sheet, read through the Sheets API.
+	KindSpreadsheet Kind = "spreadsheet"
+)
+
+// noun is what an error calls the file.
+func (k Kind) noun() string {
+	if k == KindSpreadsheet {
+		return "spreadsheet"
+	}
+	return "document"
+}
+
+// app is the editor a user opens the file in, named in the sharing hint.
+func (k Kind) app() string {
+	if k == KindSpreadsheet {
+		return "Google Sheets"
+	}
+	return "Google Docs"
+}
+
+// apiLibrary is the console page of the content API the kind needs.
+func (k Kind) apiLibrary() string {
+	if k == KindSpreadsheet {
+		return apiLibrarySheets
+	}
+	return apiLibraryDocs
+}
+
+// command is the CLI command group for the kind, for hints that name one.
+func (k Kind) command() string {
+	if k == KindSpreadsheet {
+		return "text sheets"
+	}
+	return "text docs"
+}
 
 // Options is what a client is opened with.
 type Options struct {
@@ -26,7 +75,10 @@ type Options struct {
 	// Write asks for read-write scopes. A read command leaves it false and gets
 	// a token that cannot modify anything.
 	Write bool
-	// Comments asks for the Drive scopes on top of the Docs ones. Comments do
+	// Kind picks the content API: the Docs API for a document, the Sheets API
+	// for a spreadsheet. The token holds a scope for that one API only.
+	Kind Kind
+	// Comments asks for the Drive scopes on top of the content ones. Comments do
 	// not exist in the Docs API, and a read of the document body should not
 	// carry a Drive token it never uses.
 	Comments bool
@@ -45,9 +97,13 @@ type Options struct {
 // `text docs whoami` reports it: "which document can I touch, and how" is
 // answered by the scopes as much as by the sharing settings.
 func (o Options) Scopes() []string {
-	scopes := []string{ScopeDocumentsRead}
+	read, write := ScopeDocumentsRead, ScopeDocuments
+	if o.Kind == KindSpreadsheet {
+		read, write = ScopeSpreadsheetsRead, ScopeSpreadsheets
+	}
+	scopes := []string{read}
 	if o.Write {
-		scopes = []string{ScopeDocuments}
+		scopes = []string{write}
 	}
 	if o.Comments {
 		if o.Write {
@@ -103,7 +159,7 @@ func resolveKeyPath(explicit string) (path, source string, err error) {
 	expanded := config.ExpandHome(path)
 	if _, statErr := os.Stat(expanded); statErr != nil {
 		return "", source, errs.Newf(errs.CodeAuthMissing, "service account key not found: %s (from %s)", expanded, source).
-			WithHint("Point `text config set docs.service_account_path <path>` or --service-account at a service account key with the Docs and Drive APIs enabled, or unset it to use Application Default Credentials.")
+			WithHint("Point `text config set docs.service_account_path <path>` or --service-account at a service account key with the Docs, Sheets and Drive APIs enabled, or unset it to use Application Default Credentials.")
 	}
 	return expanded, source, nil
 }
@@ -147,17 +203,17 @@ func loadAccount(path, source string) (Account, error) {
 //
 // It asks for Viewer on a read and Editor on a write because over-granting is
 // the user's document to regret, not this CLI's to assume.
-func shareHint(acct Account, write bool) string {
+func shareHint(acct Account, kind Kind, write bool) string {
 	role := "Viewer"
 	if write {
 		role = "Editor"
 	}
 	if acct.Email == "" {
-		return "The document must be shared with the account this CLI authenticates as. " +
+		return "The " + kind.noun() + " must be shared with the account this CLI authenticates as. " +
 			"Application Default Credentials are in use, so the address is whichever account ran " +
 			"`gcloud auth application-default login`. Point --service-account at a service account key to get a fixed, printable address."
 	}
-	return "Share the document with " + acct.Email + " as " + role +
-		": open it in Google Docs, click Share, paste that address, pick " + role +
-		", and untick \"Notify people\". `text docs whoami` prints the address again."
+	return "Share the " + kind.noun() + " with " + acct.Email + " as " + role +
+		": open it in " + kind.app() + ", click Share, paste that address, pick " + role +
+		", and untick \"Notify people\". `" + kind.command() + " whoami` prints the address again."
 }
