@@ -15,6 +15,9 @@ import (
 type sheetsTestServer struct {
 	reply map[string]any
 	calls int
+	// written records the path and body of each write to the Sheets API.
+	written []string
+	body    map[string]any
 }
 
 func (d *sheetsTestServer) start(t *testing.T) string {
@@ -23,6 +26,14 @@ func (d *sheetsTestServer) start(t *testing.T) string {
 		d.calls++
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method != http.MethodGet && strings.HasPrefix(r.URL.Path, "/v4/"):
+			d.written = append(d.written, r.Method+" "+r.URL.Path)
+			_ = json.NewDecoder(r.Body).Decode(&d.body)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"updatedRange": "Texte!B2", "updatedCells": 1,
+				"replies": []any{map[string]any{"findReplace": map[string]any{"occurrencesChanged": 1}}},
+				"updates": map[string]any{"updatedRange": "Texte!A3:B3", "updatedCells": 2},
+			})
 		case strings.Contains(r.URL.Path, "/replies"):
 			_ = json.NewDecoder(r.Body).Decode(&d.reply)
 			d.reply["id"] = "r1"
@@ -164,5 +175,90 @@ func TestSheetsWhoamiPrintsTheAddressToShareWith(t *testing.T) {
 	}
 	if strings.TrimSpace(out) != "text-cli@p.iam.gserviceaccount.com" {
 		t.Fatalf("output = %q, want just the address", out)
+	}
+}
+
+func TestSheetsSetPinsTheExpectedValue(t *testing.T) {
+	srv := &sheetsTestServer{}
+	endpoint := srv.start(t)
+
+	// The fake's only sheet shows "Termine in dieser Woche." in B2.
+	_, _, err := runSheets(t, &State{}, endpoint, "set", testDocID, "B2", "Neu.", "--expect", "Etwas anderes")
+	e, ok := err.(*errs.E)
+	if !ok || e.Code != errs.CodeInvalidArgs || !strings.Contains(e.Message, "not the expected") {
+		t.Fatalf("error = %v, want invalid_args for a stale --expect", err)
+	}
+	if len(srv.written) != 0 {
+		t.Fatalf("a refused set wrote: %v", srv.written)
+	}
+
+	env, _, err := runSheets(t, &State{}, endpoint, "set", testDocID, "B2", "Neu.", "--expect", "Termine in dieser Woche.")
+	if err != nil {
+		t.Fatalf("sheets set: %v", err)
+	}
+	if len(srv.written) != 1 || !strings.HasPrefix(srv.written[0], "PUT ") {
+		t.Fatalf("writes = %v, want one values update", srv.written)
+	}
+	data := env["data"].(map[string]any)
+	if data["applied"] != true || data["previous"] != "Termine in dieser Woche." {
+		t.Errorf("data = %v", data)
+	}
+	if env["meta"].(map[string]any)["api_calls"].(float64) != 3 {
+		t.Errorf("meta = %v, want 3 calls (sheet list, cell, write)", env["meta"])
+	}
+}
+
+func TestSheetsSetClearAndValueContradict(t *testing.T) {
+	srv := &sheetsTestServer{}
+	_, _, err := runSheets(t, &State{}, srv.start(t), "set", testDocID, "B2", "x", "--clear")
+	if e, ok := err.(*errs.E); !ok || e.Code != errs.CodeInvalidArgs {
+		t.Fatalf("error = %v, want invalid_args", err)
+	}
+	if srv.calls != 0 {
+		t.Errorf("calls = %d, want none", srv.calls)
+	}
+}
+
+func TestSheetsReplaceRequiresTheReplacementToBeStated(t *testing.T) {
+	srv := &sheetsTestServer{}
+	_, _, err := runSheets(t, &State{}, srv.start(t), "replace", testDocID, "--find", "Wartezeit")
+	if e, ok := err.(*errs.E); !ok || e.Code != errs.CodeInvalidArgs {
+		t.Fatalf("error = %v, want invalid_args", err)
+	}
+	if srv.calls != 0 {
+		t.Errorf("calls = %d, want none", srv.calls)
+	}
+}
+
+func TestSheetsReplaceDryRunNamesTheCells(t *testing.T) {
+	srv := &sheetsTestServer{}
+	_, out, err := runSheets(t, &State{OutputFormat: "text"}, srv.start(t), "replace", testDocID,
+		"--find", "Wartezeit", "--replace", "Warteliste", "--dry-run")
+	if err != nil {
+		t.Fatalf("sheets replace: %v", err)
+	}
+	if !strings.Contains(out, "1 occurrence(s) would be replaced in 'Texte'!A2") {
+		t.Fatalf("output = %q", out)
+	}
+	if len(srv.written) != 0 {
+		t.Fatalf("dry run wrote: %v", srv.written)
+	}
+}
+
+func TestSheetsAppendWritesOneRow(t *testing.T) {
+	srv := &sheetsTestServer{}
+	env, _, err := runSheets(t, &State{}, srv.start(t), "append", testDocID, "--sheet", "Texte", "Grauer Star", "Kurz erklärt.")
+	if err != nil {
+		t.Fatalf("sheets append: %v", err)
+	}
+	if len(srv.written) != 1 || !strings.HasSuffix(srv.written[0], ":append") {
+		t.Fatalf("writes = %v, want one append", srv.written)
+	}
+	row := srv.body["values"].([]any)[0].([]any)
+	if len(row) != 2 || row[0] != "Grauer Star" {
+		t.Errorf("row sent = %v", row)
+	}
+	if env["data"].(map[string]any)["range"] != "Texte!A3:B3" {
+		t.Errorf("data = %v", env["data"])
 	}
 }

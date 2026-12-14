@@ -2,6 +2,7 @@ package gdocs
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -28,9 +29,23 @@ type sheetServer struct {
 	// status and body, when set, replace every response with a failure.
 	status int
 	body   string
-	// ranges is what the cell call asked for; calls counts both calls.
+	// ranges is what the cell call asked for; calls counts every call.
 	ranges []string
 	calls  int
+	// writes records each write by kind ("update", "append", "batchUpdate"),
+	// with the decoded body and the path, so a test can see what was sent.
+	writes []sheetWrite
+	// replaced is what a batchUpdate reports as occurrencesChanged; -1 means
+	// "the number of matches the request asked for".
+	replaced int
+}
+
+type sheetWrite struct {
+	kind string
+	path string
+	body map[string]any
+	// valueInput is the valueInputOption query parameter.
+	valueInput string
 }
 
 func (s *sheetServer) handler() http.Handler {
@@ -40,6 +55,10 @@ func (s *sheetServer) handler() http.Handler {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(s.status)
 			_, _ = w.Write([]byte(s.body))
+			return
+		}
+		if r.Method != http.MethodGet {
+			s.write(w, r)
 			return
 		}
 		if !strings.HasPrefix(r.URL.Path, "/v4/spreadsheets/") {
@@ -69,10 +88,14 @@ func (s *sheetServer) handler() http.Handler {
 				name = rg
 			}
 			name = strings.ReplaceAll(strings.Trim(name, "'"), "''", "'")
+			_, cells, hasCells := splitA1(rg)
 			for _, p := range s.props {
 				if p.Title == name {
 					sh := &sheets.Sheet{Properties: &sheets.SheetProperties{SheetId: p.SheetId}}
 					if g := s.grids[name]; g != nil {
+						if hasCells && cells != "" {
+							g = sliceGrid(s.t, g, cells)
+						}
 						sh.Data = []*sheets.GridData{g}
 					}
 					out.Sheets = append(out.Sheets, sh)
@@ -81,6 +104,105 @@ func (s *sheetServer) handler() http.Handler {
 		}
 		writeJSON(w, out)
 	})
+}
+
+func (s *sheetServer) write(w http.ResponseWriter, r *http.Request) {
+	var body map[string]any
+	_ = json.NewDecoder(r.Body).Decode(&body)
+	rec := sheetWrite{path: r.URL.Path, body: body, valueInput: r.URL.Query().Get("valueInputOption")}
+	switch {
+	case strings.HasSuffix(r.URL.Path, ":batchUpdate"):
+		rec.kind = "batchUpdate"
+		n := s.replaced
+		reqs, _ := body["requests"].([]any)
+		replies := []any{}
+		for i, rq := range reqs {
+			changed := n
+			if i > 0 && n >= 0 {
+				changed = 0
+			}
+			if n < 0 {
+				changed = s.countReplace(rq.(map[string]any)["findReplace"].(map[string]any))
+			}
+			replies = append(replies, map[string]any{"findReplace": map[string]any{"occurrencesChanged": changed, "valuesChanged": changed}})
+		}
+		writeJSON(w, map[string]any{"spreadsheetId": sheetID, "replies": replies})
+	case strings.HasSuffix(r.URL.Path, ":append"):
+		rec.kind = "append"
+		writeJSON(w, map[string]any{"spreadsheetId": sheetID, "updates": map[string]any{"updatedRange": "Texte!A3:B3", "updatedCells": 2}})
+	case strings.Contains(r.URL.Path, "/values/"):
+		rec.kind = "update"
+		writeJSON(w, map[string]any{"spreadsheetId": sheetID, "updatedRange": "Texte!B2", "updatedCells": 1})
+	default:
+		s.t.Errorf("unexpected write: %s %s", r.Method, r.URL.Path)
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	s.writes = append(s.writes, rec)
+}
+
+// countReplace counts what a findReplace request would change in the fake's
+// grids, the way the API counts it: values only, never formulas.
+func (s *sheetServer) countReplace(fr map[string]any) int {
+	num := func(v any) int64 {
+		f, _ := v.(float64)
+		return int64(f)
+	}
+	var id int64
+	gr := &sheets.GridRange{}
+	if rg, ok := fr["range"].(map[string]any); ok {
+		id = num(rg["sheetId"])
+		gr = &sheets.GridRange{StartRowIndex: num(rg["startRowIndex"]), EndRowIndex: num(rg["endRowIndex"]),
+			StartColumnIndex: num(rg["startColumnIndex"]), EndColumnIndex: num(rg["endColumnIndex"])}
+	} else {
+		id = num(fr["sheetId"])
+	}
+	matchCase, _ := fr["matchCase"].(bool)
+	entire, _ := fr["matchEntireCell"].(bool)
+	find, _ := fr["find"].(string)
+	n := 0
+	for _, p := range s.props {
+		if p.SheetId != id {
+			continue
+		}
+		walkCells([]*sheets.GridData{s.grids[p.Title]}, func(row, col int64, cd *sheets.CellData) {
+			if row < gr.StartRowIndex || (gr.EndRowIndex > 0 && row >= gr.EndRowIndex) ||
+				col < gr.StartColumnIndex || (gr.EndColumnIndex > 0 && col >= gr.EndColumnIndex) {
+				return
+			}
+			if cd.UserEnteredValue != nil && cd.UserEnteredValue.FormulaValue != nil {
+				return
+			}
+			n += countCellMatches(cd.FormattedValue, find, matchCase, entire)
+		})
+	}
+	return n
+}
+
+// sliceGrid cuts the cells of an A1 range out of a sheet's grid, the way the
+// API returns only the requested range, with absolute start coordinates.
+func sliceGrid(t *testing.T, g *sheets.GridData, cells string) *sheets.GridData {
+	gr, err := parseGridRange(cells)
+	if err != nil {
+		t.Fatalf("test range %q: %v", cells, err)
+	}
+	out := &sheets.GridData{StartRow: gr.StartRowIndex, StartColumn: gr.StartColumnIndex}
+	for ri, rd := range g.RowData {
+		row := g.StartRow + int64(ri)
+		if row < gr.StartRowIndex || (gr.EndRowIndex > 0 && row >= gr.EndRowIndex) {
+			continue
+		}
+		nr := &sheets.RowData{}
+		for ci, cd := range rd.Values {
+			col := g.StartColumn + int64(ci)
+			if col < gr.StartColumnIndex || (gr.EndColumnIndex > 0 && col >= gr.EndColumnIndex) {
+				continue
+			}
+			nr.Values = append(nr.Values, cd)
+		}
+		out.RowData = append(out.RowData, nr)
+	}
+	return out
 }
 
 func openSheets(t *testing.T, s *sheetServer) *Client {
@@ -109,6 +231,15 @@ func grid(startRow, startCol int64, rows ...[]string) *sheets.GridData {
 	for _, r := range rows {
 		rd := &sheets.RowData{}
 		for _, v := range r {
+			// "=FORMULA|shown" is a formula cell showing "shown".
+			if f, shown, ok := strings.Cut(v, "|"); ok && strings.HasPrefix(f, "=") {
+				formula := f
+				rd.Values = append(rd.Values, &sheets.CellData{
+					FormattedValue:   shown,
+					UserEnteredValue: &sheets.ExtendedValue{FormulaValue: &formula},
+				})
+				continue
+			}
 			rd.Values = append(rd.Values, &sheets.CellData{FormattedValue: v})
 		}
 		g.RowData = append(g.RowData, rd)

@@ -1,4 +1,4 @@
-// Package gdocs reads and edits Google Docs, and reads Google Sheets, through a
+// Package gdocs reads and edits Google Docs and Google Sheets through a
 // service account.
 //
 // It is the first capability in this repo that writes to something other than

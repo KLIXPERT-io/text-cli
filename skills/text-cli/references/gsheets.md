@@ -3,6 +3,9 @@
 ```bash
 text sheets whoami                     # the address a spreadsheet must be shared with
 text sheets read <sheet>               # every visible sheet, as markdown tables
+text sheets set <sheet> <cell> [value] # write one cell; --expect "<old>" guards it
+text sheets replace <sheet> --find X --replace Y
+text sheets append <sheet> <cell>...   # add one row after the table
 text sheets comments <sheet>           # open review threads
 text sheets reply <sheet> <id> [text]  # reply, optionally --resolve
 ```
@@ -11,7 +14,7 @@ text sheets reply <sheet> <id> [text]  # reply, optionally --resolve
 
 **Free** (no per-call billing) but **credentialed**: the same service account as `text docs`, the Google Sheets API enabled on its project, and the spreadsheet shared with the account. **Nothing here is cached.**
 
-**Cell contents are read-only.** No command writes a cell. Replying to or resolving a comment thread is the one write.
+**`set`, `replace`, `append` and `reply` write.** Treat them like a commit: act on a specific instruction, `--dry-run` first when you did not read the target yourself.
 
 ---
 
@@ -60,6 +63,21 @@ A sheet **published to the web** (`/spreadsheets/d/e/…/pubhtml`) has no file i
 
 ---
 
+## Writing
+
+**The Sheets API cannot reject a write because the sheet changed since you read it** (Docs can). The guards narrow that window; they do not close it. So:
+
+- **`set` with `--expect`** whenever the new value comes from the old one: `text sheets set <sheet> "Texte!B2" "<rewrite>" --expect "<exact current value>"`. A mismatch is `invalid_args` (exit 5) — re-read the cell, recompute, retry. Never drop `--expect` to make it go through.
+- **Never invent a `--find`.** Take it from `sheets read` output (one cell's text; a lint excerpt is a whole row joined with commas). Matches are case-insensitive unless `--match-case`; `--entire-cell` matches whole cells.
+- **An ambiguous `replace` is refused** with the matching cells listed. Narrow it (`--sheet`, `--range`, or `set` on the one cell); `--all` is for a genuine global change.
+- **No match is `not_found`** (exit 4). Formulas are never searched: a value a formula computes cannot be replaced, change its inputs.
+- **A `warning` in a replace result** means the API changed a different number of cells than the read counted: the sheet moved in between. Re-read and check those cells; tell the user.
+- **Formulas:** `set` refuses to overwrite one unless `--overwrite-formula`. Do not pass it unless the user asked to replace the formula.
+- **Values are raw by default** (`--input raw`): `=...` stays text. `--input user` parses numbers, dates and formulas like typing in Sheets.
+- **Name the sheet** (`--sheet`, or `"Texte!B2"`) when the spreadsheet has several visible sheets; the CLI refuses to guess. Hidden sheets are written only when named.
+- `set --clear` empties a cell. `append` adds one row after the table (each argument one cell) and pushes rows below it down.
+- The write result: `applied`, `range`, `occurrences`, `cells` (A1 addresses matched), `previous` (for `set`), `updated_cells`, `warning`.
+
 ## Comments
 
 `sheets comments` returns the same thread shape as `docs comments`: `id`, `author`, `content`, `quoted`, `resolved`, `replies[]`. `quoted` is the commented cell's value when Google reports one.
@@ -74,5 +92,8 @@ A sheet **published to the web** (`/spreadsheets/d/e/…/pubhtml`) has no file i
 | `--service-account <path>` | all | key file (overrides config and env) |
 | `--timeout <duration>` | all | per-request deadline (default 30s) |
 | `--sheet`, `--range`, `--include-hidden` | `read` | see Selecting |
+| `--sheet`, `--text`, `--expect`, `--overwrite-formula`, `--input raw\|user`, `--clear`, `--dry-run` | `set` | |
+| `--find`, `--replace`, `--sheet`, `--range`, `--all`, `--match-case`, `--entire-cell`, `--dry-run` | `replace` | |
+| `--sheet`, `--input raw\|user`, `--dry-run` | `append` | |
 | `--include-resolved`, `--limit` | `comments` | |
 | `--resolve`, `--reopen`, `--text` | `reply` | `--text -` reads stdin |
