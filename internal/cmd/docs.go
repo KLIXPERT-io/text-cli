@@ -271,9 +271,9 @@ Examples:
 			flagText, _ := cmd.Flags().GetString("text")
 			resolve, _ := cmd.Flags().GetBool("resolve")
 			reopen, _ := cmd.Flags().GetBool("reopen")
-			if resolve && reopen {
-				return errs.New(errs.CodeInvalidArgs, "--resolve and --reopen contradict each other").
-					WithHint("Pass one of them.")
+			action, err := replyAction(resolve, reopen)
+			if err != nil {
+				return err
 			}
 
 			// A resolving reply is commonly just the state change, so empty
@@ -286,14 +286,6 @@ Examples:
 				}
 			}
 
-			action := ""
-			switch {
-			case resolve:
-				action = "resolve"
-			case reopen:
-				action = "reopen"
-			}
-
 			client, err := s.openDocs(cmd.Context(), serviceAccount, timeout, gdocs.Options{Write: true, Comments: true})
 			if err != nil {
 				return err
@@ -303,26 +295,7 @@ Examples:
 				return err
 			}
 
-			return emitResult(cmd, emitOpts{
-				Data:    posted,
-				Meta:    docsMeta(1, 1),
-				Columns: []string{"id", "author", "action", "content"},
-				Rows: []output.Row{{
-					"id":      posted.ID,
-					"author":  posted.Author,
-					"action":  posted.Action,
-					"content": oneLine(posted.Content, docsCellWidth),
-				}},
-				Records: []any{posted},
-				Text: func(w io.Writer) error {
-					verb := "replied to"
-					if posted.Action != "" {
-						verb = posted.Action + "d"
-					}
-					_, err := fmt.Fprintf(w, "%s comment %s\n", verb, commentID)
-					return err
-				},
-			})
+			return emitReply(cmd, posted, commentID, docsMeta(1, 1))
 		},
 	}
 	reply.Flags().String("text", "", `the reply text ("-" reads stdin)`)
@@ -489,30 +462,7 @@ Examples:
 			if err != nil {
 				return err
 			}
-			acct := client.Account()
-
-			return emitResult(cmd, emitOpts{
-				// whoami calls nothing: the address comes out of the key
-				// file on disk.
-				Data:    acct,
-				Meta:    docsMeta(0, 0),
-				Columns: []string{"email", "project_id", "key_path", "source"},
-				Rows: []output.Row{{
-					"email":      acct.Email,
-					"project_id": acct.ProjectID,
-					"key_path":   acct.KeyPath,
-					"source":     acct.Source,
-				}},
-				Records: []any{acct},
-				Text: func(w io.Writer) error {
-					if acct.Email == "" {
-						_, err := fmt.Fprintln(w, "application default credentials — no service account address to share with")
-						return err
-					}
-					_, err := fmt.Fprintln(w, acct.Email)
-					return err
-				},
-			})
+			return emitWhoami(cmd, client.Account(), docsMeta(0, 0))
 		},
 	}
 
@@ -632,6 +582,70 @@ func docsMeta(documents, apiCalls int) output.Meta {
 		Documents: documents,
 		APICalls:  apiCalls,
 	}
+}
+
+// replyAction turns the --resolve / --reopen pair into the Drive reply action.
+func replyAction(resolve, reopen bool) (string, error) {
+	switch {
+	case resolve && reopen:
+		return "", errs.New(errs.CodeInvalidArgs, "--resolve and --reopen contradict each other").
+			WithHint("Pass one of them.")
+	case resolve:
+		return "resolve", nil
+	case reopen:
+		return "reopen", nil
+	}
+	return "", nil
+}
+
+// emitReply renders a posted reply. Docs and Sheets share it because a reply is
+// the same Drive resource on both.
+func emitReply(cmd *cobra.Command, posted *gdocs.Reply, commentID string, meta output.Meta) error {
+	return emitResult(cmd, emitOpts{
+		Data:    posted,
+		Meta:    meta,
+		Columns: []string{"id", "author", "action", "content"},
+		Rows: []output.Row{{
+			"id":      posted.ID,
+			"author":  posted.Author,
+			"action":  posted.Action,
+			"content": oneLine(posted.Content, docsCellWidth),
+		}},
+		Records: []any{posted},
+		Text: func(w io.Writer) error {
+			verb := "replied to"
+			if posted.Action != "" {
+				verb = posted.Action + "d"
+			}
+			_, err := fmt.Fprintf(w, "%s comment %s\n", verb, commentID)
+			return err
+		},
+	})
+}
+
+// emitWhoami renders the identity. whoami calls nothing: the address comes out
+// of the key file on disk.
+func emitWhoami(cmd *cobra.Command, acct gdocs.Account, meta output.Meta) error {
+	return emitResult(cmd, emitOpts{
+		Data:    acct,
+		Meta:    meta,
+		Columns: []string{"email", "project_id", "key_path", "source"},
+		Rows: []output.Row{{
+			"email":      acct.Email,
+			"project_id": acct.ProjectID,
+			"key_path":   acct.KeyPath,
+			"source":     acct.Source,
+		}},
+		Records: []any{acct},
+		Text: func(w io.Writer) error {
+			if acct.Email == "" {
+				_, err := fmt.Fprintln(w, "application default credentials — no service account address to share with")
+				return err
+			}
+			_, err := fmt.Fprintln(w, acct.Email)
+			return err
+		},
+	})
 }
 
 // emitWriteResult renders what a mutation did, in every format.

@@ -668,7 +668,7 @@ type CacheTTLHinter interface {
 }
 ```
 
-`gdocs` returns 0. `firecrawl` does not implement it and keeps `cache.ttl_fetch`.
+`gdocs` and `gsheets` return 0. `firecrawl` does not implement it and keeps `cache.ttl_fetch`.
 
 ### House rules for a fetcher
 
